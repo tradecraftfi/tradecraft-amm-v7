@@ -1,4 +1,5 @@
 -- | Pure math for sqrtPrice <-> amount conversions
+{-# LANGUAGE MultiWayIf #-}
 module TC.V6.SqrtPriceMath
   ( module TC.V6.SqrtPriceMath
   , module Obsidian.CantonSwap.AMM
@@ -47,14 +48,20 @@ nextSqrtPrice instr1 what sqrtPC sqrtPT liquidity amount = do
   rounded <- nextSqrtPriceUnbounded instr1 what sqrtPC liquidity amount
   let sqrtPN = clampToBand sqrtPC sqrtPT rounded
   (amtIn, amtOut) <- amountInOutDelta sqrtPC sqrtPN liquidity
-  if isExactInput what && amtIn > amount
-    then do
+  if
+    | isExactInput what && amtIn > amount -> do
       let backed = oneUlpToward sqrtPC sqrtPN
       (amtIn', amtOut') <- amountInOutDelta sqrtPC backed liquidity
       requireE (MathError RoundedStepExceedsBudget with required = amtIn'; budget = amount)
         (amtIn' <= amount)
       pure (backed, amtIn', amtOut')
-    else pure (sqrtPN, amtIn, amtOut)
+    | not (isExactInput what) && 0.0 < amtOut && amtOut < amount -> do
+      let shortfall = amount - amtOut
+      retried <- nextSqrtPriceUnbounded instr1 what sqrtPC liquidity (amount + shortfall)
+      let further = oneUlpToward sqrtPT (clampToBand sqrtPC sqrtPT retried)
+      (amtIn', amtOut') <- amountInOutDelta sqrtPC further liquidity
+      pure (further, amtIn', amtOut')
+    | otherwise -> pure (sqrtPN, amtIn, amtOut)
 clampToBand : SqrtPrice -> SqrtPrice -> SqrtPrice -> SqrtPrice
 clampToBand sqrtPC sqrtPT p
   | sqrtPC <= sqrtPT = max sqrtPC (min p sqrtPT)
@@ -65,5 +72,5 @@ oneUlpToward origin p
   | p < origin = p + epsilon
   | otherwise = p
 amount1Delta, amount2Delta : SqrtPrice -> SqrtPrice -> Decimal -> RawAmount
-amount1Delta sqrtA sqrtB liquidity = cast liquidity * (sqrtB - sqrtA) / (sqrtA * sqrtB)
+amount1Delta sqrtA sqrtB liquidity = cast liquidity * (sqrtB - sqrtA) / sqrtB / sqrtA
 amount2Delta sqrtA sqrtB liquidity = cast liquidity * (sqrtB - sqrtA)
